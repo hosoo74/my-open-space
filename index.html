@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D 장면 보기</title>
+<script>
+  // 보여 줄 파일 이름. 이 파일과 같은 폴더에 있어야 한다
+  window.SPLAT_FILE = "scene.sog";
+</script>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+    "@sparkjsdev/spark": "https://sparkjs.dev/releases/spark/2.4.0/spark.module.js"
+  }
+}
+</script>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #15171a; }
+  body { color: #e8eaed; font: 14px/1.5 system-ui, "Malgun Gothic", sans-serif; }
+  canvas { display: block; touch-action: none; }
+  #panel {
+    position: fixed; top: 12px; left: 12px; width: 330px; max-height: calc(100vh - 24px); overflow: auto; max-width: calc(100vw - 24px);
+    padding: 12px 14px; border-radius: 8px; background: rgba(21, 23, 26, .85); border: 1px solid #3a3f45;
+  }
+  ol { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; gap: 8px; color: #9aa0a6; }
+  li::before { content: "○"; width: 1em; flex: none; }
+  li.run { color: #fff; }
+  li.run::before { content: "●"; color: #8ab4f8; }
+  li.ok { color: #e8eaed; }
+  li.ok::before { content: "✓"; color: #81c995; }
+  li.fail, #error { color: #f6aea9; }
+  li.fail::before { content: "✕"; }
+  li span { margin-left: auto; font-variant-numeric: tabular-nums; }
+  dl { display: grid; grid-template-columns: auto auto; gap: 0 12px; margin: 10px 0 0; padding-top: 10px; border-top: 1px solid #3a3f45; }
+  dt { color: #9aa0a6; }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  table { width: 100%; margin-top: 10px; border-top: 1px solid #3a3f45; border-collapse: collapse; font-size: 12px; }
+  caption { caption-side: bottom; padding-top: 6px; color: #9aa0a6; text-align: left; }
+  th { padding: 8px 0 2px; color: #9aa0a6; font-weight: normal; text-align: right; }
+  th:first-child { text-align: left; }
+  td { padding: 2px 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  td:first-child { width: 45%; text-align: left; white-space: normal; }
+  td button {
+    width: 100%; padding: 5px 8px; border: 1px solid #3a3f45; border-radius: 4px; background: none;
+    color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer;
+  }
+  td button[aria-pressed="true"] { border-color: #8ab4f8; background: #28364d; }
+  td button:focus-visible { outline: 2px solid #8ab4f8; }
+  #drop {
+    position: fixed; inset: 0; display: grid; place-items: center; background: rgba(21, 23, 26, .8);
+    border: 3px dashed #8ab4f8; font-size: 20px; pointer-events: none;
+  }
+  #drop[hidden] { display: none; }
+  #error { margin: 10px 0 0; white-space: pre-line; overflow-wrap: anywhere; }
+  #flip {
+    width: 100%; min-height: 40px; margin-top: 12px; border: 1px solid #5f6368; border-radius: 6px;
+    background: #2b2f34; color: inherit; font: inherit; cursor: pointer;
+  }
+  #flip:hover:enabled { background: #3a3f45; }
+  #flip:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
+  #flip:disabled { opacity: .5; cursor: default; }
+  #help { margin: 8px 0 0; color: #9aa0a6; font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="panel">
+  <ol aria-live="polite">
+    <li id="s-lib">라이브러리 불러오기<span></span></li>
+    <li id="s-renderer">렌더러 넣기<span></span></li>
+    <li id="s-fetch">파일 받기<span></span></li>
+    <li id="s-decode">알갱이로 풀기<span></span></li>
+    <li id="s-measure">크기 재기<span></span></li>
+  </ol>
+  <dl>
+    <dt>파일 크기</dt><dd id="v-size">-</dd>
+    <dt>받는 데 걸린 시간</dt><dd id="v-time">-</dd>
+    <dt>알갱이 개수</dt><dd id="v-count">-</dd>
+  </dl>
+  <table>
+    <caption>파일을 화면에 끌어다 놓으면 여기에 추가됩니다. 이름을 누르면 같은 자리에서 바꿔 봅니다.</caption>
+    <thead><tr><th>비교</th><th>크기</th><th>풀기</th><th>개당</th></tr></thead>
+    <tbody id="list"></tbody>
+  </table>
+  <p id="error" role="alert" hidden></p>
+  <button id="flip" type="button" disabled>위아래 뒤집기</button>
+  <p id="help">끌기: 회전 · 휠: 확대 · 오른쪽 끌기: 이동</p>
+</div>
+<div id="drop" hidden>여기에 놓으면 비교 목록에 추가됩니다</div>
+
+<script type="module">
+// 확장자와 Spark 형식 이름. .compressed.ply도 ply로 읽는다
+const FILE_TYPES = {
+  ply: "ply",
+  sog: "pcsogszip",
+  spz: "spz",
+  splat: "splat",
+  ksplat: "ksplat",
+};
+function fileTypeOf(name) {
+  const type = FILE_TYPES[name.split(".").pop().toLowerCase()];
+  if (!type) throw new Error(`지원하지 않는 형식입니다. 쓸 수 있는 확장자: ${Object.keys(FILE_TYPES).map((e) => "." + e).join(", ")}`);
+  return type;
+}
+
+const $ = (id) => document.getElementById(id);
+const note = (id, text) => { $("s-" + id).querySelector("span").textContent = text; };
+
+// 단계를 시작 표시하고, 화면에 그려질 틈을 준 뒤 실행한다
+let current = null;
+async function step(id, work) {
+  current = id;
+  $("s-" + id).className = "run";
+  await new Promise((r) => setTimeout(r, 30));
+  const result = await work();
+  $("s-" + id).className = "ok";
+  return result;
+}
+
+async function download(name) {
+  const res = await fetch(name, { cache: "no-cache" });
+  if (!res.ok) throw new Error(`${name} 파일을 받지 못했습니다 (HTTP ${res.status}).`);
+  const total = Number(res.headers.get("content-length")) || 0;
+  const reader = res.body.getReader();
+  const chunks = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.length;
+    note("fetch", total ? `${Math.min(100, Math.floor(got / total * 100))}%` : `${(got / 1e6).toFixed(1)} MB`);
+  }
+  const bytes = new Uint8Array(got);
+  let at = 0;
+  for (const c of chunks) { bytes.set(c, at); at += c.length; }
+  return bytes;
+}
+
+async function main() {
+  if (location.protocol === "file:") {
+    throw new Error("파일을 직접 열면 브라우저가 장면 파일을 읽지 못합니다. 로컬 서버 주소로 접속해 주세요.");
+  }
+
+  const [THREE, { OrbitControls }, SPARK] = await step("lib", () => Promise.all([
+    import("three"),
+    import("three/addons/controls/OrbitControls.js"),
+    import("@sparkjsdev/spark"),
+  ]));
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x15171a);
+  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.01, 1000);
+  const { renderer, controls } = await step("renderer", () => {
+    const renderer = new THREE.WebGLRenderer({ antialias: false });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(innerWidth, innerHeight);
+    document.body.prepend(renderer.domElement);
+    // 이것을 장면에 넣지 않으면 오류 없이 화면이 까맣게 나온다
+    scene.add(new SPARK.SparkRenderer({ renderer }));
+
+    const controls = new OrbitControls(camera, renderer.domElement);  // 회전, 확대, 이동
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    addEventListener("resize", () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+    return { renderer, controls };
+  });
+
+  const pivot = new THREE.Group();  // 장면 가운데를 축으로 뒤집을 수 있게 묶는다
+  scene.add(pivot);
+  const items = [];
+  let origin = null;  // 첫 장면의 가운데. 비교하는 파일도 같은 기준에 놓는다
+
+  function show(item) {
+    for (const it of items) {
+      it.mesh.visible = it === item;
+      it.button.setAttribute("aria-pressed", it === item);
+    }
+    $("v-size").textContent = `${(item.size / 1e6).toFixed(1)} MB`;
+    $("v-time").textContent = `${item.readSeconds.toFixed(2)}초`;
+    $("v-count").textContent = `${item.mesh.numSplats.toLocaleString("ko-KR")}개`;
+    note("measure", item.box.getSize(new THREE.Vector3()).toArray().map((v) => v.toFixed(2)).join(" × "));
+  }
+
+  function addRow(item) {
+    const row = $("list").insertRow();
+    item.row = row;
+    item.button = document.createElement("button");
+    item.button.type = "button";
+    item.button.textContent = item.name;
+    item.button.addEventListener("click", () => show(item));
+    row.insertCell().append(item.button);
+    for (const text of [`${(item.size / 1e6).toFixed(1)} MB`, `${item.decodeSeconds.toFixed(2)}초`,
+                        `${(item.size / item.mesh.numSplats).toFixed(2)} B`]) {
+      row.insertCell().textContent = text;
+    }
+  }
+
+  function placeCamera(box) {
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    // 상자의 앞면(+Z, 촬영한 쪽)이 화면에 다 들어오는 거리
+    const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const fit = Math.max(size.y, size.x / camera.aspect) / 2 / tan;
+    const longest = Math.max(size.x, size.y, size.z);
+    camera.near = longest / 1000;
+    camera.far = longest * 100;
+    camera.position.set(center.x, center.y, center.z + size.z / 2 + fit * 1.05);
+    camera.updateProjectionMatrix();
+    controls.target.copy(center);
+    controls.update();
+    pivot.position.copy(center);
+    origin = center;
+  }
+
+  // read는 파일 내용을 Uint8Array로 돌려주는 함수다
+  async function load(name, read) {
+    current = null;
+    const fileType = fileTypeOf(name);
+    for (const id of ["fetch", "decode", "measure"]) { $("s-" + id).className = ""; note(id, ""); }
+    const item = { name };
+    const bytes = await step("fetch", async () => {
+      const t0 = performance.now();
+      const data = await read();
+      item.readSeconds = (performance.now() - t0) / 1000;
+      item.size = data.length;
+      return data;
+    });
+    try {
+      await step("decode", async () => {
+        const t0 = performance.now();
+        item.mesh = new SPARK.SplatMesh({ fileBytes: bytes, fileType, fileName: name });
+        await item.mesh.initialized;
+        item.decodeSeconds = (performance.now() - t0) / 1000;
+        if (!item.mesh.numSplats) throw new Error("알갱이를 하나도 읽지 못했습니다.");
+      });
+      await step("measure", () => {
+        // Box3.setFromObject는 SplatMesh에 빈 상자를 주므로 Spark의 함수로 잰다
+        item.box = item.mesh.getBoundingBox();
+        if (item.box.isEmpty()) throw new Error("장면 크기를 재지 못했습니다.");
+        if (!origin) placeCamera(item.box);
+      });
+    } catch (e) {
+      item.mesh?.dispose();
+      throw e;
+    }
+    // 같은 이름을 다시 놓으면 새 파일로 바꾼다
+    const old = items.findIndex((it) => it.name === name);
+    if (old >= 0) {
+      const [it] = items.splice(old, 1);
+      it.row.remove();
+      pivot.remove(it.mesh);
+      it.mesh.dispose();
+    }
+    item.mesh.position.copy(origin).negate();
+    pivot.add(item.mesh);
+    items.push(item);
+    addRow(item);
+    show(item);
+    $("flip").disabled = false;
+  }
+
+  $("flip").addEventListener("click", () => { pivot.rotation.z = pivot.rotation.z ? 0 : Math.PI; });
+
+  // 여러 파일을 한 번에 놓아도 하나씩 차례로 읽는다
+  let queue = Promise.resolve();
+  const enqueue = (name, read, clear) => {
+    queue = queue.then(async () => {
+      if (clear) { $("error").hidden = true; $("error").textContent = ""; }
+      try { await load(name, read); } catch (e) { fail(e, name); }
+    });
+  };
+
+  let depth = 0;
+  const hasFiles = (e) => e.dataTransfer?.types.includes("Files");
+  const endDrag = () => { depth = 0; $("drop").hidden = true; };
+  addEventListener("dragenter", (e) => { if (hasFiles(e)) { e.preventDefault(); depth++; $("drop").hidden = false; } });
+  addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } });
+  addEventListener("dragleave", (e) => { if (hasFiles(e) && --depth <= 0) endDrag(); });
+  addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    endDrag();
+    [...e.dataTransfer.files].forEach((f, i) =>
+      enqueue(f.name, async () => new Uint8Array(await f.arrayBuffer()), i === 0));
+  });
+
+  enqueue(window.SPLAT_FILE, () => download(window.SPLAT_FILE), true);
+
+  renderer.setAnimationLoop(() => {
+    controls.update();
+    renderer.render(scene, camera);
+  });
+}
+
+function fail(e, name) {
+  console.error(e);
+  if (current) $("s-" + current).className = "fail";
+  $("error").hidden = false;
+  $("error").textContent += `${$("error").textContent ? "\n" : ""}${name ? name + ": " : ""}${e.message || e}`;
+}
+
+main().catch((e) => fail(e));
+</script>
+</body>
+</html>
